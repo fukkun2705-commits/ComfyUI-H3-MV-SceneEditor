@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>H3 Music Video Scene Editor</title>
-<link rel="stylesheet" href="/api/h3-mv-scene-editor/style.css?v=18">
-<script src="/api/h3-mv-scene-editor/app.js?v=18" defer></script>
+<link rel="stylesheet" href="/api/h3-mv-scene-editor/style.css?v=17">
+<script src="/api/h3-mv-scene-editor/app.js?v=22" defer></script>
 </head>
 <body>
 <header class="masthead">
@@ -58,7 +58,7 @@
 <div class="edit-grid">
   <section class="card clips-card"><div class="section-head"><h2>シーン</h2><span id="clipSummary" class="muted"></span></div><div id="clips" class="clip-list"></div></section>
   <section class="card inspector"><div class="section-head"><h2 id="clipTitle">Clip 1</h2><span id="clipTiming" class="muted"></span></div>
-    <div class="inspector-top"><div class="field duration-field"><label for="duration">Duration（秒）</label><input id="duration" type="number" min="1" max="15" step="1" value="5" inputmode="numeric" placeholder="自動" title="手動指定は1〜15秒の整数"></div><div class="muted" id="durationHint"></div></div>
+    <div class="inspector-top"><div class="field duration-field"><label for="duration">Duration（秒）</label><input id="duration" type="number" min="1" max="15" step="1" value="5" inputmode="decimal" placeholder="自動" title="▲▼は整数秒、直接入力は1.0〜15.0秒（小数点以下1桁）"></div><div class="muted" id="durationHint"></div></div>
     <div class="field scene-type-field">
       <label for="sceneType">Scene Type（クリップ単位）</label>
       <select id="sceneType">

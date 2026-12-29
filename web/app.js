@@ -21,7 +21,8 @@ function nextProjectName(){
   if(!used.has(name.toLowerCase()))return name;
  }
 }
-function manualDuration(v){return Math.max(1,Math.min(15,Math.round(v)));}
+// Keep native step=1 for integer spinner steps; manual input accepts tenths.
+function manualDuration(v){return Math.max(1,Math.min(15,Math.round(v*10)/10));}
 function status(msg="",bad=false){$("status").textContent=msg;$("status").className=bad?"error":"good";}
 function dirty(){S.dirty=true;$("saveStatus").textContent="未保存の変更があります。保存してからComfyUIで実行してください。";$("copyPath").disabled=true;refreshMergeControls();}
 function activeReady(){return !!S.info&&!calc().error&&completePart(snapshotActive());}
@@ -39,12 +40,12 @@ function endSec(){return S.end===null?(S.info?.duration||0):S.end;}
 function range(){return Math.max(0,endSec()-S.start);}
 function seconds(v){return Number(v).toFixed(3);}
 function time(v){v=Math.max(0,v);const m=Math.floor(v/60),s=v-m*60;return String(m).padStart(2,"0")+":"+s.toFixed(3).padStart(6,"0");}
-function calc(){
+function calcRaw(durations=null){
  const a=[],target=S.info?Math.ceil((Math.min(S.info.samples,S.end===null?S.info.samples:roundEven(S.end*S.info.sample_rate))-roundEven(S.start*S.info.sample_rate))*24/S.info.sample_rate):0;
  let cursor=0,error="";
  if(S.info&&(target<1||S.start<0||endSec()>S.info.duration+1e-7))error="楽曲範囲を確認してください。";
  for(let i=0;i<S.count;i++){
-  let dur=S.clips[i].duration,g=generate(dur,i),remaining=target-cursor,prefix=contextFrames(i);
+  let dur=durations===null?S.clips[i].duration:durations[i],g=generate(dur,i),remaining=target-cursor,prefix=contextFrames(i);
   if(prefix&&(cursor<prefix||a[i-1].generated<prefix))error=error||"Clip "+(i+1)+" のContinueには直前Clipの生成映像が22f以上必要です。";
   if(!(dur>0&&dur<=15))error=error||"Clip "+(i+1)+" のDurationは0より大きく15秒以下にしてください。";
   if(S.info&&S.fit&&i===S.count-1){
@@ -58,6 +59,22 @@ function calc(){
  }
  if(S.info&&!S.fit&&cursor>target)error=error||"手動Clipの総尺が楽曲範囲を超えています。";
  return {a,target,output:S.info&&S.fit?target:cursor,joined:cursor,error};
+}
+// Display and persistence use the same effective frame plan. The in-memory
+// clip.duration remains the user's requested duration; only a saved snapshot
+// maps it to the generation duration.
+let timingCache=null;
+function calc(){
+ const original=S.clips.slice(0,S.count).map(c=>c.duration),before=calcRaw(original);
+ if(!S.info)return {...before,durations:original};
+ const key=JSON.stringify([S.start,S.end,S.fit,S.info.samples,S.info.sample_rate,S.info.duration,original,S.clips.slice(0,S.count).map(c=>c.transition)]);
+ if(timingCache?.key===key)return timingCache.plan;
+ const correction=planDurationCorrection(before,original);
+ const plan=correction.error
+  ?{...before,durations:original,error:before.error||correction.error}
+  :{...correction.after,durations:correction.durations,maxBoundaryError:correction.afterError};
+ timingCache={key,plan};
+ return plan;
 }
 function renderSong(){
  const ready=!!S.info,multi=S.parts.length>1;
@@ -93,10 +110,10 @@ function renderTimeline(){
   e.dataset.sceneType=S.clips[c.i].scene_type;
   e.append(node("b","", "Clip "+(c.i+1)+" · "+sceneLabelJa(S.clips[c.i].scene_type)),node("small","",seconds((c.end-c.start)/24)+"秒"+(S.fit&&c.i===S.count-1?" · 自動":"")));e.title="Clip "+(c.i+1)+" / "+sceneLabel(S.clips[c.i].scene_type)+" / "+transitionLabel(S.clips[c.i].transition)+" / "+seconds(S.start+c.start/24)+"秒";
   e.onclick=()=>selectClip(c.i);lane.append(e);
-  if(S.info&&c.i<S.count-1&&end>0&&end<100){const h=node("div","handle");h.style.left=end+"%";h.title="Clip "+(c.i+1)+" の終端をドラッグ";h.onpointerdown=ev=>beginDrag(ev,c.i,c.start);lane.append(h);}
+  if(S.info&&c.i<S.count-1&&end>0&&end<100){const h=node("div","handle");h.style.left=end+"%";h.title="Clip "+(c.i+1)+" の終端をドラッグ";h.onpointerdown=ev=>beginDrag(ev,c.i);lane.append(h);}
  }
- const label=$("planInfo");label.className=p.error?"error":S.info?"good":"";
- label.textContent=p.error||(!S.info?"楽曲を読み込んでください。":("予定出力 "+p.output+"f / "+seconds(p.output/24)+"秒"+(S.fit?"　末尾カット "+Math.max(0,p.joined-p.target)+"f":"")));
+ const label=$("planInfo"),largeError=p.maxBoundaryError>1;label.className=p.error||largeError?"error":S.info?"good":"";
+ label.textContent=p.error||(!S.info?"楽曲を読み込んでください。":("予定出力 "+p.output+"f / "+seconds(p.output/24)+"秒"+(S.fit?"　末尾カット "+Math.max(0,p.joined-p.target)+"f":"")+(largeError?" ／ 希望の切替位置と最大"+seconds(p.maxBoundaryError)+"秒の差があります。希望尺を確認してください。":"")));
  updatePlayhead();
 }
 function renderClips(){
@@ -130,14 +147,14 @@ function renderInspector(){
  const c=S.clips[S.selected],t=calc().a[S.selected],last=S.selected===S.count-1,auto=last&&S.fit;
  $("clipTitle").textContent="Clip "+(S.selected+1);
  $("clipTiming").textContent=seconds(S.start+t.start/24)+" – "+seconds(S.start+t.end/24)+" 秒";
- // Show an integer manual target while preserving the exact requested duration
+ // Show a one-decimal manual target while preserving the exact requested duration
  // from previous projects, auto layout and frame-accurate dragging until edited.
  clipDurationEdited=false;
  $("duration").disabled=auto;$("duration").value=auto?"":String(manualDuration(c.duration));
  const actual=seconds(Math.max(0,t.end-t.start)/24)+" 秒";
  $("durationHint").textContent=auto
    ?"最終Clipは残りの楽曲尺に自動調整します。"+(S.info?" 新規映像 "+actual:"")
-   :"丸め後の新規映像 "+actual+(!Number.isInteger(c.duration)?" ／ 現在の設定 "+seconds(c.duration)+" 秒を保持中（手動入力は整数秒）":"");
+   :"自動補正後の新規映像 "+actual+(manualDuration(c.duration)!==c.duration?" ／ 希望尺 "+seconds(c.duration)+" 秒を保持中":"");
  $("storyAudioOption").disabled=false;
  $("sceneType").value=c.scene_type;
  $("sceneTypeHint").textContent=c.scene_type==="story_audio"?"H3でセリフ・効果音を映像と同時生成し、元楽曲に重ねます（検証中：New Shot専用）。このClipの楽曲・生成音声の音量を調整できます。":c.scene_type==="story"
@@ -170,11 +187,12 @@ function updatePlayhead(){
 }
 function seek(t){if(!S.info)return;const v=Math.max(S.start,Math.min(endSec(),t));try{audio.currentTime=v;}catch{}updatePlayhead();}
 let drag=null;
-function beginDrag(ev,index,prefix){ev.preventDefault();ev.stopPropagation();drag={index,prefix};}
+function beginDrag(ev,index){ev.preventDefault();ev.stopPropagation();drag={index};}
 window.addEventListener("pointermove",ev=>{
- if(!drag||!S.info)return;const rect=$("lane").getBoundingClientRect(),f=Math.max(0,Math.min(1,(ev.clientX-rect.left)/rect.width)),wanted=Math.max(1,roundEven(f*range()*24)-drag.prefix),idx=drag.index;
- const prefix=contextFrames(idx),g=5+17*Math.max(prefix?2:0,roundEven((wanted+prefix-5)/17)),fresh=g-prefix;
- S.clips[idx].duration=Math.max(.01,Math.min(15,fresh/24));dirty();renderTimeline();renderClips();renderInspector();
+ if(!drag||!S.info)return;const rect=$("lane").getBoundingClientRect(),f=Math.max(0,Math.min(1,(ev.clientX-rect.left)/rect.width)),idx=drag.index;
+ const prior=S.clips.slice(0,idx).reduce((sum,c)=>sum+c.duration,0);
+ const requested=roundEven(f*range()*24)/24-prior;
+ S.clips[idx].duration=Math.max(.01,Math.min(15,requested));dirty();renderTimeline();renderClips();renderInspector();
 });
 window.addEventListener("pointerup",()=>drag=null);window.addEventListener("pointercancel",()=>drag=null);
 $("wave").onclick=ev=>{const r=$("wave").getBoundingClientRect();seek(S.start+(ev.clientX-r.left)/r.width*range());};
@@ -199,6 +217,79 @@ for(let i=1;i<=7;i++)$("clipCount").add(new Option(i,i));
 $("clipCount").onchange=()=>{S.count=Number($("clipCount").value);S.selected=Math.min(S.selected,S.count-1);dirty();render();};
 function split(recommend){if(!S.info||range()<=0){status("先に楽曲を選択してください。",true);return;}if(recommend)S.count=Math.max(1,Math.min(7,Math.ceil(range()/13.5)));S.selected=Math.min(S.selected,S.count-1);const each=Math.min(15,range()/S.count);for(let i=0;i<S.count;i++)S.clips[i].duration=Math.max(.01,each);dirty();render();const p=calc();status(p.error||"均等配置しました。各Clipの境界を調整できます。",!!p.error);}
 $("split").onclick=()=>split(false);$("recommend").onclick=()=>split(true);
+// The correction uses exactly the same legal lengths as calcRaw() and the
+// Python project reader. It never changes requested durations.
+function durationForGenerated(g,i){
+ const d=Math.min(15,(g-contextFrames(i))/24);
+ return d>0&&generate(d,i)===g?d:null;
+}
+function correctionChoices(i,original){
+ const prefix=contextFrames(i),g0=generate(original,i),max=generate(15,i);
+ // Avoid creating very short new shots unless the current clip is already
+ // that short. Continue must always leave fresh frames after its 22f prefix.
+ const min=prefix?39:Math.min(22,g0);
+ const nextContinues=i+1<S.count&&contextFrames(i+1)>0;
+ const choices=[];
+ for(let g=min;g<=max;g+=17){
+  if(g<=prefix||(nextContinues&&g<22))continue;
+  const duration=durationForGenerated(g,i);
+  if(duration!==null)choices.push({g,fresh:g-prefix,duration});
+ }
+ return choices;
+}
+function planDurationCorrection(before,original){
+ if(!S.info||!Number.isSafeInteger(before.target)||before.target<1||S.start<0||endSec()>S.info.duration+1e-7)
+  return {error:"先に楽曲と生成範囲を設定してください。"};
+ if(original.some(d=>!Number.isFinite(d)||d<=0||d>15))
+  return {error:"各ClipのDurationを確認してください（0より大きく15秒以下）。"};
+ const count=S.fit?S.count-1:S.count,target=before.target;
+ if(count===0)return before.error?{error:before.error}:{durations:original,after:before,afterError:0};
+ const wanted=[];let sum=0;
+ for(let i=0;i<count;i++){sum+=original[i]*24;wanted.push(sum);}
+ const maxError=plan=>Math.max(0,...wanted.map((t,i)=>Math.abs(plan.a[i].end-t)))/24;
+ // A pre-aligned requested plan is already optimal without any search.
+ if(!before.error&&maxError(before)<1e-9)return {durations:original,after:before,afterError:0};
+ // Dynamic programming: minimize the sum of squared errors at cumulative
+ // boundaries. With the next-Continue constraint enforced in each choice,
+ // only the cumulative fresh frame count is needed as the state key.
+ let states=new Map([[0,{score:0,moves:0,durations:[]}]]);
+ for(let i=0;i<count;i++){
+  const choices=correctionChoices(i,original[i]),next=new Map();
+  for(const [cursor,state] of states){
+   const prefix=contextFrames(i);
+   if(prefix&&cursor<prefix)continue;
+   for(const choice of choices){
+    const end=cursor+choice.fresh;
+    if(end>target-(S.fit?1:0))continue;
+    const error=end-wanted[i],score=state.score+error*error;
+    const moves=state.moves+Math.abs(choice.g-before.a[i].generated);
+    const prev=next.get(end);
+    if(!prev||score<prev.score-1e-8||(Math.abs(score-prev.score)<=1e-8&&moves<prev.moves))
+     next.set(end,{score,moves,durations:[...state.durations,choice.duration]});
+   }
+  }
+  states=next;if(!states.size)break;
+ }
+ let best=null;
+ for(const [cursor,state] of states){
+  if(S.fit){
+   const i=S.count-1,prefix=contextFrames(i),remaining=target-cursor;
+   if(remaining<=0||(prefix&&cursor<prefix))continue;
+   const g=5+17*Math.max(0,Math.ceil((remaining+prefix-5)/17));
+   if(g>generate(15,i)||g<=prefix)continue;
+  }
+  if(!best||state.score<best.score-1e-8||(Math.abs(state.score-best.score)<=1e-8&&state.moves<best.moves))
+   best=state;
+ }
+ if(!best)return {error:"現在のClip数・接続設定では補正できません。楽曲範囲またはClip数を調整してください。"};
+ const durations=best.durations.concat(S.fit?[original[S.count-1]]:[]);
+ const after=calcRaw(durations);
+ if(after.error)return {error:"補正できませんでした："+after.error};
+ // When the legal frame plan already matches, keep the original durations.
+ if(!before.error&&after.a.every((c,i)=>c.generated===before.a[i].generated))
+  return {durations:original,after:before,afterError:maxError(before)};
+ return {durations,after,afterError:maxError(after)};
+}
 function commitManualDuration(){
  const field=$("duration");
  clipDurationEdited=false;
@@ -211,8 +302,9 @@ function commitManualDuration(){
 }
 $("duration").oninput=()=>{clipDurationEdited=true;};
 $("duration").onchange=commitManualDuration;
-// Also commit when the user explicitly retypes the displayed integer even if
-// its displayed value did not change (e.g. replacing a retained 7.083s with 7s).
+$("duration").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();if(clipDurationEdited)commitManualDuration();}};
+// Also commit when the user explicitly retypes the displayed duration even if
+// its displayed value did not change (e.g. replacing a retained 7.083s with 7.1s).
 $("duration").onblur=()=>{if(clipDurationEdited)commitManualDuration();};
 $("sceneType").onchange=()=>{const c=S.clips[S.selected],type=$("sceneType").value;c.scene_type=type;if(type==="story_audio")c.transition="new_shot";dirty();renderTimeline();renderClips();renderInspector();};
 $("storyMusicSlider").oninput=()=>$("storyMusicVolume").value=$("storyMusicSlider").value;
@@ -236,13 +328,22 @@ $("songUpload").onchange=e=>{if(S.parts.length>1)return;upload(e.target.files[0]
 $("imageUpload").onchange=e=>{upload(e.target.files[0],"image");e.target.value="";};
 $("refresh").onclick=async()=>{try{await refresh();status("素材一覧を更新しました。");}catch(e){status(e.message,true);}};
 function discard(){return !S.dirty||confirm("未保存の変更を破棄しますか？");}
-function setClips(clips){S.clips=Array.from({length:7},(_,i)=>clips[i]?{duration:clips[i].duration,prompt:clips[i].prompt,references:[...clips[i].references],scene_type:["story","story_audio"].includes(clips[i].scene_type)?clips[i].scene_type:"performance",story_music_volume:volumeValue(clips[i].story_music_volume,35),story_audio_volume:volumeValue(clips[i].story_audio_volume,100),transition:i===0||clips[i].scene_type==="story_audio"?"new_shot":clips[i].transition==="new_shot"?"new_shot":"continue"}:emptyClip(i));S.count=clips.length;S.selected=0;}
+function setClips(clips){S.clips=Array.from({length:7},(_,i)=>clips[i]?{duration:clips[i].requested_duration??clips[i].duration,prompt:clips[i].prompt,references:[...clips[i].references],scene_type:["story","story_audio"].includes(clips[i].scene_type)?clips[i].scene_type:"performance",story_music_volume:volumeValue(clips[i].story_music_volume,35),story_audio_volume:volumeValue(clips[i].story_audio_volume,100),transition:i===0||clips[i].scene_type==="story_audio"?"new_shot":clips[i].transition==="new_shot"?"new_shot":"continue"}:emptyClip(i));S.count=clips.length;S.selected=0;}
 function cloneClip(c){return {...c,references:[...c.references]};}
-function snapshotActive(){return {start_seconds:S.start,end_seconds:S.end,final_fit:S.fit,clips:S.clips.slice(0,S.count).map(cloneClip)};}
+function snapshotActive(){
+ const p=calc();
+ const clips=S.clips.slice(0,S.count).map((c,i)=>{
+  const clip=cloneClip(c);
+  clip.requested_duration=c.duration;clip.duration=p.durations[i];
+  return clip;
+ });
+ return {start_seconds:S.start,end_seconds:S.end,final_fit:S.fit,clips};
+}
 function stashPart(){S.parts[S.activePart]=snapshotActive();}
 function applyPart(index){
  const part=S.parts[index];if(!part)return;
- S.activePart=index;S.start=part.start_seconds;S.end=part.end_seconds;S.fit=part.final_fit;setClips(part.clips);
+ S.activePart=index;S.start=part.start_seconds;S.end=part.end_seconds;S.fit=part.final_fit;
+ setClips(part.clips);
 }
 function partEnd(part){return part.end_seconds??S.info?.duration;}
 function completePart(part){return part.clips.every(c=>c.prompt.trim()&&c.references.length);}
@@ -273,7 +374,11 @@ function renderParts(){
 function clipsForRange(length,source=[]){
  const needed=Math.max(1,Math.ceil(length/13.5)),cap=Math.max(1,Math.min(7,Math.floor(length/1.5)));
  const n=Math.min(7,Math.max(needed,Math.min(source.length,cap)));
- const clips=Array.from({length:n},(_,i)=>({...cloneClip(source[i]||emptyClip(i)),duration:Math.max(.01,Math.min(15,length/n)),transition:i===0?"new_shot":(source[i]?.transition==="new_shot"?"new_shot":"continue")}));
+ const clips=Array.from({length:n},(_,i)=>{
+  const clip=cloneClip(source[i]||emptyClip(i));
+  delete clip.requested_duration;
+  return {...clip,duration:Math.max(.01,Math.min(15,length/n)),transition:i===0?"new_shot":(source[i]?.transition==="new_shot"?"new_shot":"continue")};
+ });
  // Start with legal lengths rounded down, then top up preceding clips only if
  // necessary to fit the remaining frames inside the last clip's legal maximum.
  const target=Math.max(1,Math.ceil(length*24-1e-8)),fresh=[],maxima=[];
@@ -312,7 +417,9 @@ $("splitParts").onclick=()=>{
  audio.pause();const first=snapshotActive(),newParts=[];
  for(let i=0;i<count;i++){
   const x=a+i*step,y=Math.min(b,x+step);
-  newParts.push({start_seconds:x/sr,end_seconds:i===count-1&&first.end_seconds===null?null:y/sr,final_fit:true,clips:clipsForRange((y-x)/sr,i===0?first.clips:[])});
+  const clips=clipsForRange((y-x)/sr,i===0?first.clips:[]);
+  for(const clip of clips)clip.requested_duration=clip.duration;
+  newParts.push({start_seconds:x/sr,end_seconds:i===count-1&&first.end_seconds===null?null:y/sr,final_fit:true,clips});
  }
  S.parts=newParts;S.activePart=0;applyPart(0);dirty();seek(S.start);render();
  status(count+" Partに分割しました。各Partのシーン設定を保存してください。");
@@ -344,7 +451,7 @@ $("newProject").onclick=async()=>{
  if(S.dirty&&(S.loadedName||S.audio||S.clips.some(c=>c.prompt.trim()||c.references.length))&&!confirm("現在の未保存の編集内容を破棄して、"+name+" を新規登録しますか？"))return;
  const main=document.querySelector("main"),header=document.querySelector("header");
  button.disabled=true;main.inert=true;header.inert=true;
- const project={version:2,generation_mode:"REF2VA",audio:"",active_part:1,parts:[{start_seconds:0,end_seconds:null,final_fit:true,clips:[emptyClip(0),emptyClip(1),emptyClip(2)]}]};
+ const project={version:2,generation_mode:"REF2VA",audio:"",active_part:1,parts:[{start_seconds:0,end_seconds:null,final_fit:true,clips:Array.from({length:3},(_,i)=>({...emptyClip(i),requested_duration:5}))}]};
  try{
   status("新規プロジェクトを登録しています…");
   const r=await api("project",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,revision:null,project})});
@@ -382,8 +489,10 @@ async function loadProject(name,automatic=false){
   fill($("song"),S.files.audio,"楽曲を選択",S.audio);
   if(S.audio&&S.info){audio.addEventListener("loadedmetadata",()=>seek(S.start),{once:true});audio.src=asset(S.audio);audio.load();seek(S.start);}
   else{$("clock").textContent=time(0);updatePlayhead();}
-  clean();render();rememberProject(name);
-  status((automatic?"保存済みプロジェクトを自動読込しました： ":"プロジェクトを読み込みました： ")+name+" ／ Part "+(S.activePart+1));
+  const savedPlan=calcRaw(d.parts[S.activePart].clips.map(c=>c.duration)),preview=calc();
+  const recalculated=S.info&&(preview.error!==savedPlan.error||preview.output!==savedPlan.output||preview.a.some((c,i)=>c.generated!==savedPlan.a[i].generated||c.start!==savedPlan.a[i].start||c.end!==savedPlan.a[i].end));
+  clean();if(recalculated)dirty();render();rememberProject(name);
+  status((automatic?"保存済みプロジェクトを自動読込しました： ":"プロジェクトを読み込みました： ")+name+" ／ Part "+(S.activePart+1)+(recalculated?" ／ 尺を再計算しました。確認して保存してください。":""));
  }catch(e){
   status((automatic?"自動読込できませんでした。保存済みプロジェクトを選択して読み込んでください： ":"プロジェクトを読み込めませんでした： ")+e.message,true);
  }finally{projectLoadBusy=false;main.inert=false;header.inert=false;}

@@ -114,8 +114,16 @@ def clean_project(data, require_media=True, require_complete=True, allow_empty_a
             audio_volume = story_volume(c, "story_audio_volume")
         except ValueError as exc:
             raise ValueError(f"Clip {i}: {exc}") from exc
-        out.append({"duration":float(duration), "prompt":prompt, "references":refs, "scene_type":scene_type, "transition":transition,
-                    "story_music_volume":music_volume, "story_audio_volume":audio_volume})
+        clip = {"duration":float(duration), "prompt":prompt, "references":refs, "scene_type":scene_type, "transition":transition,
+                "story_music_volume":music_volume, "story_audio_volume":audio_volume}
+        # Optional editor-only target length. Generation continues to use
+        # duration, which is the already-corrected, legal generation setting.
+        if "requested_duration" in c:
+            requested = c["requested_duration"]
+            if not number(requested) or not 0 < requested <= 15:
+                raise ValueError(f"Clip {i}: 希望尺は0より大きく15秒以下にしてください。")
+            clip["requested_duration"] = float(requested)
+        out.append(clip)
     return {"version":1,"generation_mode":"REF2VA","audio":audio,"start_seconds":float(start),
             "end_seconds":None if end is None else float(end),"final_fit":fit,"clips":out}
 
