@@ -13,7 +13,10 @@ from . import parts as mp
 from . import merge as assembly
 
 WEB=Path(__file__).resolve().parent/"web"
+# ComfyUI automatically registers each non-static route under /api as well.
+# Keep the unprefixed registration to avoid a duplicate /api prefix.
 PREFIX="/h3-mv-scene-editor"
+API_PREFIX="/api"+PREFIX
 routes=PromptServer.instance.routes
 _save_lock=asyncio.Lock()
 
@@ -35,6 +38,11 @@ def endpoint(fn):
 
 @routes.get(PREFIX)
 async def index(request):
+    # Legacy bookmarks stay usable while ComfyUI serves unprefixed routes.
+    if request.path == PREFIX:
+        query=request.rel_url.raw_query_string
+        location=API_PREFIX+("?" + query if query else "")
+        raise web.HTTPFound(location=location,headers={"Cache-Control":"no-cache"})
     return web.FileResponse(WEB/"index.html",headers={"Cache-Control":"no-cache"})
 
 

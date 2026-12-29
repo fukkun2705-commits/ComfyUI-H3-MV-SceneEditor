@@ -1,5 +1,5 @@
 "use strict";
-const BASE="/h3-mv-scene-editor", $=id=>document.getElementById(id);
+const BASE="/api/h3-mv-scene-editor", $=id=>document.getElementById(id);
 const colors=["#346ca5","#4c8393","#7b679b","#a76b58","#557b54","#927744","#667aab"];
 const emptyClip=(index=0)=>({duration:5,prompt:"",references:[],scene_type:"performance",story_music_volume:35,story_audio_volume:100,transition:index===0?"new_shot":"continue"});
 const sceneLabel=mode=>mode==="story_audio"?"Story + Audio":mode==="story"?"Story":"Performance";
