@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>H3 Music Video Scene Editor</title>
+<link rel="stylesheet" href="/h3-mv-scene-editor/style.css?v=17">
+<script src="/h3-mv-scene-editor/app.js?v=17" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <div class="brand"><span class="brandmark">MV</span><div><h1>H3 Music Video<span> Scene Editor</span></h1><p>MiniMax-H3 · REF2VA · 24 fps</p></div></div>
+  <div class="header-actions"><button id="refresh">素材を更新</button><button id="save" class="primary">プロジェクト保存</button></div>
+</header>
+<main>
+<section class="project-bar">
+  <div class="field"><label for="projectList">保存済みプロジェクト</label><div class="inline"><select id="projectList"></select><button id="load">読込</button></div></div>
+  <div class="field"><label for="projectName">プロジェクト名</label><div class="inline"><input id="projectName" value="MV_001" placeholder="例：MV_001" maxlength="64"><button id="newProject" title="入力した名前で登録します。保存済みプロジェクト名のまま押すと新規名を提案します">新規</button></div></div>
+  <div class="field import-field"><label>MV設定ファイル（JSON）</label><div class="inline settings-actions"><button id="exportSettings">設定をJSON保存</button><button id="importSettings">JSON設定を読み込む</button><input id="settingsFile" type="file" accept=".json,application/json" hidden></div></div>
+</section>
+<section class="card song-card">
+  <div class="section-head"><h2>楽曲</h2><span id="audioInfo" class="muted">楽曲を選択してください</span></div>
+  <div class="song-grid">
+    <div class="field track-field"><label for="song">Master Song</label><div class="inline"><select id="song"></select><label class="button file-button">追加<input id="songUpload" type="file" accept="audio/*,.flac,.m4a,.aac,.aif,.aiff" hidden></label></div></div>
+    <div class="field"><label for="start">開始（秒）</label><input id="start" type="number" min="0" step="0.001" value="0" disabled></div>
+    <div class="field"><label for="end">終了（秒）</label><input id="end" type="number" min="0" step="0.001" disabled></div>
+    <label class="check full-end"><input id="fullEnd" type="checkbox" checked>曲末まで</label>
+    <label class="check"><input id="fit" type="checkbox" checked>Final Clip Auto Fit</label>
+  </div>
+</section>
+<section class="card parts-card">
+  <div class="section-head"><h2>Part管理</h2><span id="partsInfo" class="muted"></span></div>
+  <div class="part-grid" id="partGrid">
+    <div class="field"><label for="partSelect">生成対象Part</label><select id="partSelect"></select></div>
+    <div class="field" id="partLengthField"><label for="partLength">分割の目標尺（秒）</label><input id="partLength" type="number" min="5" max="60" step="1" value="60"></div>
+    <div class="inline part-actions"><button id="splitParts">選択範囲をPart分割</button><button id="resetParts">1 Partに戻す</button><button id="copyPart">前Partのシーン設定をコピー</button></div>
+  </div>
+  <p id="partHint" class="muted"></p>
+  <div class="part-output"><span class="muted">出力先（output内）</span><code id="partOutput"></code></div>
+</section>
+<section class="card merge-card">
+  <div class="section-head"><h2>全Part結合</h2><span id="mergeSummary" class="muted"></span></div>
+  <div class="inline merge-actions"><button id="mergeScan" disabled>Part動画を取得</button><button id="mergeRun" class="primary" disabled>全Partを結合</button></div>
+  <p id="mergeHint" class="muted">全Partの生成が完了してから、保存済みプロジェクトの動画を取得してください。</p>
+  <div id="mergeRows"></div>
+  <div id="mergeStatus" role="status" aria-live="polite"></div>
+  <div id="mergeResult" class="part-output" hidden><span class="muted">完成MV（output内）</span><code id="mergePath"></code></div>
+</section>
+<section class="card timeline-card">
+  <div class="section-head"><h2>タイムライン</h2><div class="toolbar"><label for="clipCount">Clip数</label><select id="clipCount"></select><button id="split">均等配置</button><button id="recommend">尺に合わせて配置</button></div></div>
+  <div class="transport"><button id="play" class="play" disabled>▶ 再生</button><button id="rewind" disabled>先頭</button><button id="playClip" disabled>選択Clipから</button><span id="clock" class="clock">00:00.000</span><span id="rangeInfo" class="muted"></span><audio id="audio" preload="metadata"></audio></div>
+  <div id="timeline" class="timeline">
+    <div id="ruler" class="ruler"></div>
+    <div class="wave-wrap"><canvas id="wave" aria-label="選択楽曲範囲の波形。クリックで再生位置を移動"></canvas><div id="waveEmpty" class="empty-wave">楽曲を読み込むと波形が表示されます</div></div>
+    <div class="lane" id="lane"></div><div id="playhead" class="playhead" hidden></div>
+  </div>
+  <div class="timeline-footer"><span id="planInfo">楽曲を読み込んでください。</span><span class="muted">境界をドラッグして調整（H3の合法フレームにスナップ）</span></div>
+</section>
+<div class="edit-grid">
+  <section class="card clips-card"><div class="section-head"><h2>シーン</h2><span id="clipSummary" class="muted"></span></div><div id="clips" class="clip-list"></div></section>
+  <section class="card inspector"><div class="section-head"><h2 id="clipTitle">Clip 1</h2><span id="clipTiming" class="muted"></span></div>
+    <div class="inspector-top"><div class="field duration-field"><label for="duration">Duration（秒）</label><input id="duration" type="number" min="1" max="15" step="1" value="5" inputmode="numeric" placeholder="自動" title="手動指定は1〜15秒の整数"></div><div class="muted" id="durationHint"></div></div>
+    <div class="field scene-type-field">
+      <label for="sceneType">Scene Type（クリップ単位）</label>
+      <select id="sceneType">
+        <option value="performance">Performance — 歌唱シーン</option>
+        <option value="story">Story — イメージシーン</option>
+        <option value="story_audio" id="storyAudioOption">Story + Audio — セリフ・効果音あり</option>
+      </select>
+      <div id="sceneTypeHint" class="scene-type-hint muted"></div>
+    </div>
+    <div id="storyVolumes" class="story-volume-panel" hidden>
+      <div class="story-volume-row">
+        <label for="storyMusicVolume">楽曲音量（%）</label>
+        <input type="range" id="storyMusicSlider" aria-label="楽曲音量" min="0" max="100" step="1" value="35">
+        <input type="number" id="storyMusicVolume" min="0" max="100" step="1" value="35" inputmode="numeric">
+      </div>
+      <div class="story-volume-row">
+        <label for="storyAudioVolume">セリフ・効果音量（%）</label>
+        <input type="range" id="storyAudioSlider" aria-label="セリフ・効果音量" min="0" max="100" step="1" value="100">
+        <input type="number" id="storyAudioVolume" min="0" max="100" step="1" value="100" inputmode="numeric">
+      </div>
+      <div class="story-volume-footer">
+        <span class="muted">このClipだけに適用されます。</span>
+        <button type="button" id="storyVolumeReset">初期値に戻す</button>
+      </div>
+    </div>
+    <div class="field scene-type-field">
+      <label for="transition">Scene Transition（前Clipとの接続）</label>
+      <select id="transition">
+        <option value="continue">Continue — 動作を継続</option>
+        <option value="new_shot">New Shot — 別ショット</option>
+      </select>
+      <div id="transitionHint" class="scene-type-hint muted"></div>
+    </div>
+    <div class="field"><label for="prompt">動画生成プロンプト</label><textarea id="prompt" rows="7" placeholder="Describe the subject, action, singing, camera and environment…"></textarea><div class="inline"><button id="copyPrompt">前Clipのプロンプトをコピー</button><button id="copyRefs">前Clipの参照画像をコピー</button></div></div>
+    <div class="refs-head"><h3>参照画像</h3><span id="refCount" class="muted"></span></div>
+    <div class="inline ref-picker"><select id="imagePicker" aria-label="参照画像"></select><button id="addRef">追加</button><label class="button file-button">画像アップロード<input id="imageUpload" type="file" accept="image/*" hidden></label></div>
+    <div id="refs" class="ref-grid"></div>
+  </section>
+</div>
+<section class="card handoff">
+  <div><h2>ComfyUIとの連携</h2><p id="saveStatus" class="muted">生成対象Partを選んで保存し、プロジェクトパスをワークフローのMV PROJECT JSON PATHに指定してください。</p></div>
+  <div class="inline path-line"><input id="path" readonly placeholder="保存されたプロジェクトの相対パス"><button id="copyPath" disabled>パスをコピー</button></div>
+  <a href="/" target="_blank" rel="noopener">ComfyUIを開く ↗</a>
+</section>
+<div id="status" role="status" aria-live="polite"></div>
+</main>
+</body>
+</html>
