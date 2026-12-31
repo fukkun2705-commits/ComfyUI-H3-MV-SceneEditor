@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>H3 Music Video Scene Editor</title>
-<link rel="stylesheet" href="/api/h3-mv-scene-editor/style.css?v=17">
-<script src="/api/h3-mv-scene-editor/app.js?v=22" defer></script>
+<link rel="stylesheet" href="/api/h3-mv-scene-editor/style.css?v=18">
+<script src="/api/h3-mv-scene-editor/app.js?v=23" defer></script>
 </head>
 <body>
 <header class="masthead">
@@ -31,8 +31,7 @@
   <div class="section-head"><h2>Part管理</h2><span id="partsInfo" class="muted"></span></div>
   <div class="part-grid" id="partGrid">
     <div class="field"><label for="partSelect">生成対象Part</label><select id="partSelect"></select></div>
-    <div class="field" id="partLengthField"><label for="partLength">分割の目標尺（秒）</label><input id="partLength" type="number" min="5" max="60" step="1" value="60"></div>
-    <div class="inline part-actions"><button id="splitParts">選択範囲をPart分割</button><button id="resetParts">1 Partに戻す</button><button id="copyPart">前Partのシーン設定をコピー</button></div>
+    <div class="inline part-actions"><button id="addPart" disabled>次のPartを追加</button><button id="resetParts">1 Partに戻す</button><button id="copyPart">前Partのシーン設定をコピー</button></div>
   </div>
   <p id="partHint" class="muted"></p>
   <div class="part-output"><span class="muted">出力先（output内）</span><code id="partOutput"></code></div>

@@ -18,13 +18,13 @@
 .transition-badge.continue{color:#c8d2dc;background:#27333e;border-color:#485563}
 
 /* Multipart controls */
-.part-grid{display:grid;grid-template-columns:minmax(240px,1fr) minmax(140px,180px) auto;gap:14px;align-items:end}
+.part-grid{display:grid;grid-template-columns:minmax(240px,1fr) auto;gap:14px;align-items:end}
 .part-actions{flex-wrap:wrap}
 .part-actions button{white-space:nowrap}
 #partHint{margin:12px 0;line-height:1.55}
 .part-output{display:flex;gap:12px;flex-wrap:wrap;align-items:center;overflow-wrap:anywhere}
 .part-output code{color:#8be0c3;font-size:.9rem;overflow-wrap:anywhere}
-@media(max-width:1050px){.part-grid{grid-template-columns:1fr 170px}.part-actions{grid-column:1/-1}}
+@media(max-width:1050px){.part-grid{grid-template-columns:minmax(0,1fr)}.part-actions{grid-column:1/-1}}
 @media(max-width:600px){.part-grid{grid-template-columns:1fr}.part-actions{grid-column:auto}}
 
 /* Final assembly */
@@ -42,11 +42,6 @@
 /* Portable MV settings */
 .settings-actions{flex-wrap:wrap}
 .settings-actions button{flex:1 1 auto;white-space:nowrap}
-
-/* A split project has no further split-target control. */
-#partLengthField[hidden],#splitParts[hidden]{display:none}
-.part-grid.is-multi{grid-template-columns:minmax(240px,1fr) auto}
-@media(max-width:1050px){.part-grid.is-multi{grid-template-columns:minmax(0,1fr)}}
 
 .scene-badge.story_audio{color:#f0d5aa;background:#493725;border-color:#987449}
 
