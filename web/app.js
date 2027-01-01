@@ -28,7 +28,8 @@ function dirty(){S.dirty=true;$("saveStatus").textContent="未保存の変更が
 function activeReady(){return !!S.info&&!calc().error&&completePart(snapshotActive());}
 function clean(){S.dirty=false;$("path").value=S.path;$("copyPath").disabled=!S.path;$("saveStatus").textContent=S.path?(!S.info?"下書き保存済み — Master Songを選択してください。":calc().error?"下書き保存済み — Clip尺を調整してください。":activeReady()?"保存済み — Part "+(S.activePart+1)+" を生成できます。このパスをワークフローに指定してください。":"下書き保存済み — 選択Partの未設定項目を入力してください。"):"プロジェクトを登録または保存してください。";refreshMergeControls();}
 async function api(path,options={}){const r=await fetch(BASE+"/api/"+path,options);const d=await r.json();if(!r.ok)throw new Error(d.error||r.statusText);return d;}
-function asset(path){return BASE+"/api/asset?path="+encodeURIComponent(path);}
+const assetVersions=new Map();
+function asset(path){return BASE+"/api/asset?path="+encodeURIComponent(path)+(assetVersions.has(path)?"&v="+assetVersions.get(path):"");}
 function fill(select,items,placeholder,selected=""){select.replaceChildren(new Option(placeholder,""));for(const x of items)select.add(new Option(x,x));if(selected&&!items.includes(selected))select.add(new Option(selected,selected));select.value=selected;}
 async function refresh(){const previous=$("projectList").value;S.files=await api("files");fill($("song"),S.files.audio,"楽曲を選択",S.audio);fill($("imagePicker"),S.files.images,"参照画像を選択");fill($("projectList"),S.files.projects,"プロジェクトを選択",S.loadedName||previous);}
 function roundEven(x){const z=Math.floor(x),f=x-z;return Math.abs(f-.5)<1e-10?(z%2===0?z:z+1):Math.round(x);}
@@ -335,9 +336,107 @@ $("copyPrompt").onclick=()=>{if(S.selected>0){S.clips[S.selected].prompt=S.clips
 $("copyRefs").onclick=()=>{if(S.selected>0){S.clips[S.selected].references=[...S.clips[S.selected-1].references];dirty();renderClips();renderInspector();}};
 function addRef(path,index=S.selected){if(!path)return;const c=S.clips[index];if(c.references.length>=9){status("参照画像は最大9枚です。",true);return;}c.references.push(path);dirty();renderClips();renderInspector();}
 $("addRef").onclick=()=>addRef($("imagePicker").value);
-async function upload(file,kind){if(!file)return;const form=new FormData();form.append("file",file);const index=S.selected,partIndex=S.activePart,projectName=S.loadedName;status("アップロード中…");try{const r=await api("upload",{method:"POST",body:form});await refresh();if(kind==="audio"){$("song").value=r.path;dirty();await loadSong(r.path);}else if(S.activePart===partIndex&&S.loadedName===projectName){addRef(r.path,index);status("画像を追加しました。");}else{status("画像を保存しました。素材一覧から選択してください。");}}catch(e){status(e.message,true);}}
-$("songUpload").onchange=e=>{if(S.parts.length>1)return;upload(e.target.files[0],"audio");e.target.value="";};
-$("imageUpload").onchange=e=>{upload(e.target.files[0],"image");e.target.value="";};
+// Image uploads are independent of existing audio/project operations.
+let imageUploadBusy=false;
+async function sendImage(file,choice=null){
+ const form=new FormData();form.append("file",file);
+ const query=choice?"?"+new URLSearchParams(choice).toString():"";
+ const response=await fetch(BASE+"/api/upload"+query,{method:"POST",body:form});
+ const data=await response.json();
+ if(response.status===409&&data.conflict)return data;
+ if(!response.ok)throw new Error(data.error||response.statusText);
+ return data;
+}
+function resolveImageConflict(file,conflict){
+ const dialog=$("imageConflict"),input=$("renameImage"),error=$("imageConflictError");
+ const newURL=URL.createObjectURL(file);
+ let current=conflict;
+ return new Promise((resolve,reject)=>{
+  let busy=false,settled=false;
+  const buttons=[$("imageConflictCancel"),$("imageConflictOverwrite"),$("imageConflictRename")];
+  function setBusy(value){busy=value;input.disabled=value;buttons.forEach(b=>b.disabled=value);}
+  function showError(message){error.textContent=message;error.hidden=!message;}
+  function display(next){
+   current=next;
+   $("imageConflictMessage").textContent=next.changed?"確認後に元画像が変更されました。もう一度比較してください。":"既存画像とアップロードする画像の内容が異なります。";
+   $("existingImagePreview").src=asset(next.path)+"&preview="+Date.now();
+   $("existingImageName").textContent=next.name;
+   $("incomingImagePreview").src=newURL;
+   $("incomingImageName").textContent=file.name;
+   input.value=next.suggested_name;
+   showError("");
+  }
+  function finish(result,exception=null){
+   if(settled)return;
+   settled=true;
+   dialog.removeEventListener("cancel",cancel);
+   dialog.removeEventListener("keydown",key);
+   dialog.removeEventListener("close",closed);
+   buttons.forEach(b=>b.onclick=null);
+   $("existingImagePreview").removeAttribute("src");
+   $("incomingImagePreview").removeAttribute("src");
+   URL.revokeObjectURL(newURL);
+   setBusy(false);
+   if(dialog.open)dialog.close();
+   if(exception)reject(exception);else resolve(result);
+  }
+  function cancel(event){event.preventDefault();if(!busy)finish(null);}
+  function closed(){if(!settled)finish(null);}
+  function key(event){if(event.key==="Enter"&&event.target===input&&!busy&&!event.isComposing){event.preventDefault();rename();}}
+  async function submit(choice){
+   if(busy)return;
+   setBusy(true);showError("");
+   try{
+    const result=await sendImage(file,choice);
+    if(result.conflict){display(result.conflict);setBusy(false);input.focus();input.select();}
+    else finish(result);
+   }catch(e){showError(e.message);setBusy(false);}
+  }
+  function rename(){
+   const name=input.value.trim();
+   if(!name){showError("保存するファイル名を入力してください。");input.focus();return;}
+   if(name.toLowerCase()===current.name.toLowerCase()){showError("元画像と異なるファイル名を入力してください。");input.focus();return;}
+   submit({action:"rename",name});
+  }
+  $("imageConflictCancel").onclick=()=>{if(!busy)finish(null);};
+  $("imageConflictRename").onclick=rename;
+  $("imageConflictOverwrite").onclick=()=>{
+   if(busy)return;
+   if(!confirm("「"+current.name+"」を新しい画像で上書きしますか？\nこの画像を参照するすべてのプロジェクトに影響します。生成中の素材は上書きしないでください。"))return;
+   submit({action:"overwrite",name:current.name,expected:current.sha256});
+  };
+  dialog.addEventListener("cancel",cancel);
+  dialog.addEventListener("keydown",key);
+  dialog.addEventListener("close",closed);
+  try{display(current);dialog.showModal();input.focus();input.select();}catch(e){finish(null,e);}
+ });
+}
+async function uploadImage(file){
+ if(!file||imageUploadBusy)return;
+ const index=S.selected,partIndex=S.activePart,projectName=S.loadedName,clip=S.clips[index];
+ if(clip.references.length>=9){status("参照画像は最大9枚です。",true);return;}
+ imageUploadBusy=true;$("imageUpload").disabled=true;status("画像を確認しています…");
+ try{
+  let result=await sendImage(file);
+  if(result.conflict)result=await resolveImageConflict(file,result.conflict);
+  if(!result){status("画像のアップロードをキャンセルしました。");return;}
+  if(result.result==="overwritten")assetVersions.set(result.path,Date.now());
+  const message=result.result==="reused"?"同一画像が登録済みのため、既存画像を使用しました。":result.result==="overwritten"?"画像を上書き保存しました。":"画像を追加しました。";
+  // A successful disk write is not undone by a failed inventory refresh.
+  try{await refresh();}catch(e){status("画像は保存済みですが、素材一覧の更新に失敗しました： "+e.message,true);return;}
+  if(S.activePart===partIndex&&S.loadedName===projectName&&S.clips[index]===clip&&index<S.count){
+   if(clip.references.includes(result.path)){renderInspector();status(message+" このClipには設定済みです。");}
+   else if(clip.references.length>=9){renderInspector();status("画像は素材一覧にあります。参照画像は最大9枚です。",true);}
+   else{addRef(result.path,index);status(message);}
+  }else{
+   renderInspector();status("画像を保存・確認しました。素材一覧から選択してください。");
+  }
+ }catch(e){status(e.message,true);}
+ finally{imageUploadBusy=false;$("imageUpload").disabled=false;}
+}
+async function uploadAudio(file){if(!file)return;const form=new FormData();form.append("file",file);status("アップロード中…");try{const r=await api("upload",{method:"POST",body:form});await refresh();$("song").value=r.path;dirty();await loadSong(r.path);}catch(e){status(e.message,true);}}
+$("songUpload").onchange=e=>{if(S.parts.length>1)return;uploadAudio(e.target.files[0]);e.target.value="";};
+$("imageUpload").onchange=e=>{uploadImage(e.target.files[0]);e.target.value="";};
 $("refresh").onclick=async()=>{try{await refresh();status("素材一覧を更新しました。");}catch(e){status(e.message,true);}};
 function discard(){return !S.dirty||confirm("未保存の変更を破棄しますか？");}
 function setClips(clips){S.clips=Array.from({length:7},(_,i)=>clips[i]?{duration:clips[i].requested_duration??clips[i].duration,prompt:clips[i].prompt,references:[...clips[i].references],scene_type:["story","story_audio"].includes(clips[i].scene_type)?clips[i].scene_type:"performance",story_music_volume:volumeValue(clips[i].story_music_volume,35),story_audio_volume:volumeValue(clips[i].story_audio_volume,100),transition:i===0||clips[i].scene_type==="story_audio"?"new_shot":clips[i].transition==="new_shot"?"new_shot":"continue"}:emptyClip(i));S.count=clips.length;S.selected=0;}

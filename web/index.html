@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>H3 Music Video Scene Editor</title>
-<link rel="stylesheet" href="/api/h3-mv-scene-editor/style.css?v=18">
-<script src="/api/h3-mv-scene-editor/app.js?v=23" defer></script>
+<link rel="stylesheet" href="/api/h3-mv-scene-editor/style.css?v=19">
+<script src="/api/h3-mv-scene-editor/app.js?v=24" defer></script>
 </head>
 <body>
 <header class="masthead">
@@ -104,5 +104,23 @@
 </section>
 <div id="status" role="status" aria-live="polite"></div>
 </main>
+<dialog id="imageConflict" class="image-conflict" aria-labelledby="imageConflictTitle">
+  <div class="conflict-body">
+    <h2 id="imageConflictTitle">同名の画像が存在します</h2>
+    <p id="imageConflictMessage" class="conflict-message">既存画像とアップロードする画像の内容が異なります。</p>
+    <div class="conflict-previews">
+      <figure><figcaption>既存画像</figcaption><img id="existingImagePreview" alt="既存画像"><span id="existingImageName"></span></figure>
+      <figure><figcaption>新しい画像</figcaption><img id="incomingImagePreview" alt="アップロードする画像"><span id="incomingImageName"></span></figure>
+    </div>
+    <div class="field"><label for="renameImage">保存するファイル名</label><input id="renameImage" type="text" maxlength="255" autocomplete="off" spellcheck="false"></div>
+    <p id="imageConflictError" class="error" role="alert" hidden></p>
+    <p class="muted">別名保存では既存画像を残します。上書きすると、この画像を使用するすべてのプロジェクトに影響します。</p>
+    <div class="conflict-actions">
+      <button type="button" id="imageConflictCancel">キャンセル</button>
+      <button type="button" id="imageConflictOverwrite" class="overwrite-image">上書き保存</button>
+      <button type="button" id="imageConflictRename" class="primary">別名で保存</button>
+    </div>
+  </div>
+</dialog>
 </body>
 </html>
