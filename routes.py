@@ -3,6 +3,8 @@ import asyncio
 import hashlib
 import json
 import os
+import re
+import shutil
 import tempfile
 from functools import wraps
 from pathlib import Path
@@ -19,6 +21,7 @@ PREFIX="/h3-mv-scene-editor"
 API_PREFIX="/api"+PREFIX
 routes=PromptServer.instance.routes
 _save_lock=asyncio.Lock()
+_upload_lock=asyncio.Lock()
 
 
 def endpoint(fn):
@@ -60,7 +63,7 @@ def inventory():
     root=p.input_root()
     audios=[];images=[];projects=[];legacy=[]
     for f in root.rglob("*"):
-        if not f.is_file() or not f.resolve().is_relative_to(root):
+        if f.name.startswith(".upload_") or not f.is_file() or not f.resolve().is_relative_to(root):
             continue
         rel=f.relative_to(root).as_posix()
         if f.suffix.lower() in p.AUDIO_EXT: audios.append(rel)
@@ -83,7 +86,7 @@ async def files(request):
 @endpoint
 async def asset(request):
     path=p.safe_path(request.query.get("path"),p.AUDIO_EXT|p.IMAGE_EXT)
-    return web.FileResponse(path)
+    return web.FileResponse(path,headers={"Cache-Control":"no-cache"} if path.suffix.lower() in p.IMAGE_EXT else None)
 
 
 def audio_info(name):
@@ -230,6 +233,99 @@ async def import_legacy(request):
     return web.json_response({"clips":clips})
 
 
+def image_filename(name, ext):
+    # Accept portable Windows filenames, but never a path or an extension change.
+    if (not name or name in (".","..") or name.startswith(".upload_")
+        or any(ord(ch)<32 or ch in '<>:"/\\|?*' for ch in name)
+        or name.endswith((" ",".")) or name.startswith(" ")
+        or len(name.encode("utf-8"))>255 or len(name.encode("utf-16-le"))>510
+        or Path(name).suffix.lower()!=ext):
+        raise ValueError("画像のファイル名が不正です。拡張子は変更せず、別名を指定してください。")
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]",name.split(".")[0].rstrip().upper()):
+        raise ValueError("Windowsの予約名は使用できません。")
+    return name
+
+
+def file_digest(path):
+    sha=hashlib.sha256()
+    with open(path,"rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def existing_image_name(folder, name):
+    matches=[f for f in folder.iterdir() if f.name.casefold()==name.casefold()]
+    if len(matches)>1:
+        raise ValueError("大文字・小文字のみ異なる同名ファイルがあります。別名を指定してください。")
+    if not matches:
+        return None
+    f=matches[0]
+    if f.is_symlink() or not f.is_file():
+        raise ValueError("同名のフォルダーまたはリンクがあります。別名を指定してください。")
+    # Do not silently follow an external asset path.
+    p.relative(f)
+    return f
+
+
+def suggest_image_name(folder,name):
+    ext=Path(name).suffix
+    stem=Path(name).stem
+    used={f.name.casefold() for f in folder.iterdir()}
+    for i in range(1,10000):
+        extra="_修正版"+("" if i==1 else "_"+str(i))+ext
+        short=stem
+        while len((short+extra).encode("utf-8"))>255 or len((short+extra).encode("utf-16-le"))>510:
+            short=short[:-1]
+        proposed=short+extra
+        if proposed.casefold() not in used:
+            return proposed
+    raise ValueError("別名を指定してください。")
+
+
+def save_new_image(temp,destination):
+    # Exclusive creation (no accidental overwrite), including filesystems
+    # without hard-link support. The input has already passed image validation.
+    with open(destination,"xb") as out:
+        try:
+            with open(temp,"rb") as src:
+                shutil.copyfileobj(src,out)
+            out.flush()
+        except Exception:
+            out.close()
+            destination.unlink(missing_ok=True)
+            raise
+
+
+def commit_image(temp,folder,name,ext,action,expected):
+    name=image_filename(name,ext)
+    incoming=file_digest(temp)
+    existing=existing_image_name(folder,name)
+    if existing is None:
+        if action=="overwrite":
+            raise ValueError("確認した元画像が見つかりません。もう一度アップロードしてください。")
+        try:
+            save_new_image(temp,folder/name)
+        except FileExistsError:
+            existing=existing_image_name(folder,name)
+            if existing is None:
+                raise ValueError("保存中にファイル名が変更されました。もう一度お試しください。")
+        else:
+            return {"path":p.relative(folder/name),"result":"saved"},200
+    digest=file_digest(existing)
+    if incoming==digest:
+        return {"path":p.relative(existing),"result":"reused"},200
+    if action=="overwrite" and expected==digest:
+        os.replace(temp,existing)
+        return {"path":p.relative(existing),"result":"overwritten"},200
+    # A normal upload, a rename to another occupied name, or an overwrite
+    # whose target changed after preview must never overwrite implicitly.
+    return {"error":"同名の画像が存在します。",
+            "conflict":{"path":p.relative(existing),"name":existing.name,
+                        "sha256":digest,"suggested_name":suggest_image_name(folder,existing.name),
+                        "changed":action=="overwrite"}},409
+
+
 @routes.post(PREFIX+"/api/upload")
 @endpoint
 async def upload(request):
@@ -260,13 +356,24 @@ async def upload(request):
         if kind=="images":
             from PIL import Image
             with Image.open(temp) as im:im.verify()
-        else:
-            await asyncio.to_thread(p.decode_audio,Path(temp))
-        destination=folder/name
-        counter=1
-        while destination.exists():
-            destination=folder/f"{Path(name).stem}_{counter}{ext}";counter+=1
-        os.replace(temp,destination)
+            action=request.query.get("action","")
+            if action not in ("","rename","overwrite"):
+                raise ValueError("画像保存方法が不正です。")
+            target=request.query.get("name",name) if action else name
+            expected=request.query.get("expected","")
+            if action=="overwrite" and not re.fullmatch(r"[0-9a-f]{64}",expected):
+                raise ValueError("元画像の確認情報がありません。")
+            async with _upload_lock:
+                result,code=await asyncio.to_thread(commit_image,temp,folder,target,ext,action,expected)
+            return web.json_response(result,status=code)
+        # Leave the existing audio-upload behavior unchanged.
+        await asyncio.to_thread(p.decode_audio,Path(temp))
+        async with _upload_lock:
+            destination=folder/name
+            counter=1
+            while destination.exists():
+                destination=folder/f"{Path(name).stem}_{counter}{ext}";counter+=1
+            os.replace(temp,destination)
         return web.json_response({"path":p.relative(destination)})
     finally:
         if os.path.exists(temp):os.unlink(temp)
